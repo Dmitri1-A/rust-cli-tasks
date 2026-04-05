@@ -1,6 +1,7 @@
 use core::fmt;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::str::SplitWhitespace;
 
 fn main() {
     let mut tasks = HashMap::new();
@@ -15,7 +16,17 @@ fn main() {
         Err(e) => println!("{}", e),
     }
 
-    match process_command("done egg", &mut tasks) {
+    match process_command("add egg", &mut tasks) {
+        Ok(mes) => println!("{}", mes),
+        Err(e) => println!("{}", e),
+    }
+
+    match process_command("add orange", &mut tasks) {
+        Ok(mes) => println!("{}", mes),
+        Err(e) => println!("{}", e),
+    }
+
+    match process_command("done egg orange", &mut tasks) {
         Ok(mes) => println!("{}", mes),
         Err(e) => println!("{}", e),
     }
@@ -38,7 +49,7 @@ enum AppError {
 }
 
 impl fmt::Display for AppError {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             AppError::NotFound(e) => write!(f, "Cannot find item with name: {e}"),
             AppError::AlreadyExists(name) => write!(f, "Already exists: {name}"),
@@ -53,7 +64,7 @@ struct Task {
 }
 
 fn process_command(input: &str, tasks: &mut HashMap<String, Task>) -> Result<String, AppError> {
-    let (command, name) = parse_command(input)?;
+    let (command, mut names) = parse_command(input)?;
 
     match command {
         "list" => {
@@ -61,7 +72,10 @@ fn process_command(input: &str, tasks: &mut HashMap<String, Task>) -> Result<Str
                 return Ok("Tasks: (empty)".to_string());
             }
 
-            let result = tasks
+            let mut items: Vec<_> = tasks.iter().collect();
+            items.sort_by_key(|(k, _)| *k);
+
+            let result = items
                 .iter()
                 .map(|(k, v)| format!("- {} [{}]", k, if v.done { "done" } else { "todo" }))
                 .collect::<Vec<_>>()
@@ -69,37 +83,58 @@ fn process_command(input: &str, tasks: &mut HashMap<String, Task>) -> Result<Str
 
             Ok(format!("Tasks:\n{}", result))
         }
-        _ => {
-            let name = name.ok_or(AppError::InvalidInput("Empty name".to_string()))?;
-            match command {
-                "add" => match tasks.entry(name.to_string()) {
+        _ => match command {
+            "add" => {
+                let name = names
+                    .pop()
+                    .ok_or(AppError::InvalidInput("Empty name".to_string()))?;
+
+                match tasks.entry(name.to_string()) {
                     Entry::Vacant(e) => {
                         e.insert(Task { done: false });
                         Ok(format!("Added: {}", name))
                     }
                     Entry::Occupied(_) => Err(AppError::AlreadyExists(name.to_string())),
-                },
-                "done" => match tasks.get_mut(name) {
-                    Some(task) => {
-                        task.done = true;
-                        Ok(format!("Done: {}", name))
-                    }
-                    None => Err(AppError::NotFound(name.to_string())),
-                },
-                "remove" => {
-                    if tasks.remove(name).is_some() {
-                        Ok(format!("Removed: {}", name))
-                    } else {
-                        Err(AppError::NotFound(name.to_string()))
+                }
+            }
+            "done" => {
+                for name in &names {
+                    if !tasks.contains_key(*name) {
+                        return Err(AppError::NotFound((*name).to_string()));
                     }
                 }
-                _ => unreachable!(),
+
+                let mut messages = Vec::new();
+
+                for name in names {
+                    match tasks.get_mut(name) {
+                        Some(task) => {
+                            task.done = true;
+                            messages.push(format!("Done: {}", name));
+                        }
+                        None => return Err(AppError::NotFound(name.to_string())),
+                    }
+                }
+
+                Ok(messages.join("\n"))
             }
-        }
+            "remove" => {
+                let name = names
+                    .pop()
+                    .ok_or(AppError::InvalidInput("Empty name".to_string()))?;
+
+                if tasks.remove(name).is_some() {
+                    Ok(format!("Removed: {}", name))
+                } else {
+                    Err(AppError::NotFound(name.to_string()))
+                }
+            }
+            _ => unreachable!(),
+        },
     }
 }
 
-fn parse_command(input: &str) -> Result<(&str, Option<&str>), AppError> {
+fn parse_command(input: &str) -> Result<(&str, Vec<&str>), AppError> {
     let mut parts = input.split_whitespace();
 
     let command = parts
@@ -113,19 +148,34 @@ fn parse_command(input: &str) -> Result<(&str, Option<&str>), AppError> {
                     "Too many arguments for list".to_string(),
                 ));
             }
-            Ok((command, None))
+            Ok((command, vec![]))
         }
-        "add" | "done" | "remove" => {
-            let name = parts
-                .next()
-                .ok_or(AppError::InvalidInput("Missing item".to_string()))?;
+        "done" => {
+            let names: Vec<&str> = parts.collect();
+
+            if names.is_empty() {
+                return Err(AppError::InvalidInput("Missing item".to_string()));
+            }
+
+            Ok((command, names))
+        }
+        "add" | "remove" => {
+            let name = read_name(&mut parts)?;
 
             if parts.next().is_some() {
                 return Err(AppError::InvalidInput("Too many arguments".to_string()));
             }
 
-            Ok((command, Some(name)))
+            Ok((command, vec![name]))
         }
-        _ => Err(AppError::InvalidInput("Unknown command".to_string())),
+        _ => Err(AppError::InvalidInput(
+            "Unknown command: ".to_string() + command,
+        )),
     }
+}
+
+fn read_name<'a>(parts: &mut SplitWhitespace<'a>) -> Result<&'a str, AppError> {
+    parts
+        .next()
+        .ok_or(AppError::InvalidInput("Missing item".to_string()))
 }
