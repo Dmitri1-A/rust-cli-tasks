@@ -2,43 +2,123 @@ use core::fmt;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::str::SplitWhitespace;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 fn main() {
-    let mut tasks = HashMap::new();
+    let mut app = App::new();
 
-    match process_command("add milk", &mut tasks) {
-        Ok(mes) => println!("{}", mes),
-        Err(e) => println!("{}", e),
+    app.execute_command("add milk");
+    app.execute_command("done milk");
+    app.execute_command("add egg");
+    app.execute_command("add orange");
+    app.execute_command("done egg orange");
+    app.execute_command("list");
+    app.execute_command("remove milk");
+}
+
+struct App {
+    tasks: HashMap<String, Task>,
+}
+
+impl App {
+    fn new() -> Self {
+        Self {
+            tasks: HashMap::new(),
+        }
     }
 
-    match process_command("done milk", &mut tasks) {
-        Ok(mes) => println!("{}", mes),
-        Err(e) => println!("{}", e),
+    fn process_command(&mut self, input: &str) -> Result<String, AppError> {
+        let (command, mut names) = parse_command(input)?;
+
+        match command {
+            "list" => {
+                if self.tasks.is_empty() {
+                    return Ok("Tasks: (empty)".to_string());
+                }
+
+                let mut items: Vec<_> = self.tasks.iter().collect();
+                items.sort_by_key(|(k, _)| *k);
+
+                let result = items
+                    .iter()
+                    .map(|(_, v)| {
+                        format!(
+                            "- {} [{}] - {}",
+                            v.name,
+                            if v.done { "done" } else { "todo" },
+                            v.created_at
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+
+                Ok(format!("self.tasks:\n{}", result))
+            }
+            _ => match command {
+                "add" => {
+                    let name = names
+                        .pop()
+                        .ok_or(AppError::InvalidInput("Empty name".to_string()))?;
+
+                    let created_at = match SystemTime::now().duration_since(UNIX_EPOCH) {
+                        Ok(n) => n.as_secs(),
+                        Err(e) => return Err(AppError::SystemError(e.to_string())),
+                    };
+
+                    match self.tasks.entry(name.to_string()) {
+                        Entry::Vacant(e) => {
+                            e.insert(Task {
+                                done: false,
+                                name: name.to_string(),
+                                created_at,
+                            });
+                            Ok(format!("Added: {}", name))
+                        }
+                        Entry::Occupied(_) => Err(AppError::AlreadyExists(name.to_string())),
+                    }
+                }
+                "done" => {
+                    for name in &names {
+                        if !self.tasks.contains_key(*name) {
+                            return Err(AppError::NotFound((*name).to_string()));
+                        }
+                    }
+
+                    let mut messages = Vec::new();
+
+                    for name in names {
+                        match self.tasks.get_mut(name) {
+                            Some(task) => {
+                                task.done = true;
+                                messages.push(format!("Done: {}", name));
+                            }
+                            None => return Err(AppError::NotFound(name.to_string())),
+                        }
+                    }
+
+                    Ok(messages.join("\n"))
+                }
+                "remove" => {
+                    let name = names
+                        .pop()
+                        .ok_or(AppError::InvalidInput("Empty name".to_string()))?;
+
+                    if self.tasks.remove(name).is_some() {
+                        Ok(format!("Removed: {}", name))
+                    } else {
+                        Err(AppError::NotFound(name.to_string()))
+                    }
+                }
+                _ => unreachable!(),
+            },
+        }
     }
 
-    match process_command("add egg", &mut tasks) {
-        Ok(mes) => println!("{}", mes),
-        Err(e) => println!("{}", e),
-    }
-
-    match process_command("add orange", &mut tasks) {
-        Ok(mes) => println!("{}", mes),
-        Err(e) => println!("{}", e),
-    }
-
-    match process_command("done egg orange", &mut tasks) {
-        Ok(mes) => println!("{}", mes),
-        Err(e) => println!("{}", e),
-    }
-
-    match process_command("list", &mut tasks) {
-        Ok(mes) => println!("{}", mes),
-        Err(e) => println!("{}", e),
-    }
-
-    match process_command("remove milk", &mut tasks) {
-        Ok(mes) => println!("{}", mes),
-        Err(e) => println!("{}", e),
+    fn execute_command(&mut self, input: &str) -> () {
+        match self.process_command(input) {
+            Ok(mes) => println!("{}", mes),
+            Err(e) => println!("{}", e),
+        }
     }
 }
 
@@ -46,6 +126,7 @@ enum AppError {
     NotFound(String),
     AlreadyExists(String),
     InvalidInput(String),
+    SystemError(String),
 }
 
 impl fmt::Display for AppError {
@@ -54,84 +135,16 @@ impl fmt::Display for AppError {
             AppError::NotFound(e) => write!(f, "Cannot find item with name: {e}"),
             AppError::AlreadyExists(name) => write!(f, "Already exists: {name}"),
             AppError::InvalidInput(e) => write!(f, "{e}"),
+            AppError::SystemError(e) => write!(f, "{e}"),
         }
     }
 }
 
 #[derive(Debug)]
 struct Task {
+    name: String,
     done: bool,
-}
-
-fn process_command(input: &str, tasks: &mut HashMap<String, Task>) -> Result<String, AppError> {
-    let (command, mut names) = parse_command(input)?;
-
-    match command {
-        "list" => {
-            if tasks.is_empty() {
-                return Ok("Tasks: (empty)".to_string());
-            }
-
-            let mut items: Vec<_> = tasks.iter().collect();
-            items.sort_by_key(|(k, _)| *k);
-
-            let result = items
-                .iter()
-                .map(|(k, v)| format!("- {} [{}]", k, if v.done { "done" } else { "todo" }))
-                .collect::<Vec<_>>()
-                .join("\n");
-
-            Ok(format!("Tasks:\n{}", result))
-        }
-        _ => match command {
-            "add" => {
-                let name = names
-                    .pop()
-                    .ok_or(AppError::InvalidInput("Empty name".to_string()))?;
-
-                match tasks.entry(name.to_string()) {
-                    Entry::Vacant(e) => {
-                        e.insert(Task { done: false });
-                        Ok(format!("Added: {}", name))
-                    }
-                    Entry::Occupied(_) => Err(AppError::AlreadyExists(name.to_string())),
-                }
-            }
-            "done" => {
-                for name in &names {
-                    if !tasks.contains_key(*name) {
-                        return Err(AppError::NotFound((*name).to_string()));
-                    }
-                }
-
-                let mut messages = Vec::new();
-
-                for name in names {
-                    match tasks.get_mut(name) {
-                        Some(task) => {
-                            task.done = true;
-                            messages.push(format!("Done: {}", name));
-                        }
-                        None => return Err(AppError::NotFound(name.to_string())),
-                    }
-                }
-
-                Ok(messages.join("\n"))
-            }
-            "remove" => {
-                let name = names
-                    .pop()
-                    .ok_or(AppError::InvalidInput("Empty name".to_string()))?;
-
-                if tasks.remove(name).is_some() {
-                    Ok(format!("Removed: {}", name))
-                } else {
-                    Err(AppError::NotFound(name.to_string()))
-                }
-            }
-            _ => unreachable!(),
-        },
-    }
+    created_at: u64,
 }
 
 fn parse_command(input: &str) -> Result<(&str, Vec<&str>), AppError> {
