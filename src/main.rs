@@ -14,6 +14,15 @@ fn main() {
     app.execute_command("done egg orange");
     app.execute_command("list");
     app.execute_command("remove milk");
+
+    if let Err(e) = app.with_two_tasks("egg", "orange", |t_a, t_b| {
+        t_a.done = true;
+        t_b.done = true;
+    }) {
+        println!("{}", e);
+    }
+
+    println!("tasks: {:?}", get_task_names(&app));
 }
 
 struct App {
@@ -114,11 +123,44 @@ impl App {
         }
     }
 
-    fn execute_command(&mut self, input: &str) -> () {
+    fn execute_command(&mut self, input: &str) {
         match self.process_command(input) {
             Ok(mes) => println!("{}", mes),
             Err(e) => println!("{}", e),
         }
+    }
+
+    fn with_two_tasks<F>(&mut self, a: &str, b: &str, f: F) -> Result<(), AppError>
+    where
+        F: FnOnce(&mut Task, &mut Task),
+    {
+        if a == b {
+            return Err(AppError::InvalidInput("Same task".into()));
+        }
+
+        if !self.tasks.contains_key(a) {
+            return Err(AppError::NotFound(a.to_string()));
+        }
+
+        if !self.tasks.contains_key(b) {
+            return Err(AppError::NotFound(b.to_string()));
+        }
+
+        let mut task_a = self.tasks.remove(a).unwrap();
+        let mut task_b = self.tasks.remove(b).unwrap();
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            f(&mut task_a, &mut task_b);
+        }));
+
+        self.tasks.insert(a.to_string(), task_a);
+        self.tasks.insert(b.to_string(), task_b);
+
+        if result.is_err() {
+            return Err(AppError::SystemError("Panic in closure".into()));
+        }
+
+        Ok(())
     }
 }
 
@@ -191,4 +233,8 @@ fn read_name<'a>(parts: &mut SplitWhitespace<'a>) -> Result<&'a str, AppError> {
     parts
         .next()
         .ok_or(AppError::InvalidInput("Missing item".to_string()))
+}
+
+fn get_task_names(app: &App) -> Vec<&str> {
+    app.tasks.values().map(|t| t.name.as_str()).collect()
 }
