@@ -5,7 +5,7 @@ use std::str::SplitWhitespace;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn main() {
-    let mut app = App::new();
+    let mut app = App::new(AppClock {});
 
     app.execute_command("add milk");
     app.execute_command("done milk");
@@ -25,22 +25,39 @@ fn main() {
     println!("tasks: {:?}", get_task_names(&app));
 }
 
-struct App {
-    tasks: HashMap<String, Task>,
+trait Clock {
+    fn now(&self) -> Result<u64, AppError>;
 }
 
-impl App {
-    fn new() -> Self {
+struct AppClock();
+
+impl Clock for AppClock {
+    fn now(&self) -> Result<u64, AppError> {
+        match SystemTime::now().duration_since(UNIX_EPOCH) {
+            Ok(n) => Ok(n.as_secs()),
+            Err(e) => Err(AppError::SystemError(e.to_string())),
+        }
+    }
+}
+
+struct App<C: Clock> {
+    tasks: HashMap<String, Task>,
+    clock: C,
+}
+
+impl<C: Clock> App<C> {
+    fn new(clock: C) -> Self {
         Self {
             tasks: HashMap::new(),
+            clock,
         }
     }
 
     fn process_command(&mut self, input: &str) -> Result<String, AppError> {
-        let (command, mut names) = parse_command(input)?;
+        let command = parse_command(input)?;
 
         match command {
-            "list" => {
+            Command::List => {
                 if self.tasks.is_empty() {
                     return Ok("Tasks: (empty)".to_string());
                 }
@@ -64,15 +81,8 @@ impl App {
                 Ok(format!("self.tasks:\n{}", result))
             }
             _ => match command {
-                "add" => {
-                    let name = names
-                        .pop()
-                        .ok_or(AppError::InvalidInput("Empty name".to_string()))?;
-
-                    let created_at = match SystemTime::now().duration_since(UNIX_EPOCH) {
-                        Ok(n) => n.as_secs(),
-                        Err(e) => return Err(AppError::SystemError(e.to_string())),
-                    };
+                Command::Add(name) => {
+                    let created_at = self.clock.now()?;
 
                     match self.tasks.entry(name.to_string()) {
                         Entry::Vacant(e) => {
@@ -86,33 +96,24 @@ impl App {
                         Entry::Occupied(_) => Err(AppError::AlreadyExists(name.to_string())),
                     }
                 }
-                "done" => {
+                Command::Done(names) => {
+                    let mut messages = Vec::new();
+
                     for name in &names {
-                        if !self.tasks.contains_key(*name) {
-                            return Err(AppError::NotFound((*name).to_string()));
+                        if !self.tasks.contains_key(name) {
+                            return Err(AppError::NotFound(name.to_string()));
                         }
                     }
 
-                    let mut messages = Vec::new();
-
                     for name in names {
-                        match self.tasks.get_mut(name) {
-                            Some(task) => {
-                                task.done = true;
-                                messages.push(format!("Done: {}", name));
-                            }
-                            None => return Err(AppError::NotFound(name.to_string())),
-                        }
+                        self.tasks.get_mut(&name).unwrap().done = true;
+                        messages.push(format!("Done: {}", name));
                     }
 
                     Ok(messages.join("\n"))
                 }
-                "remove" => {
-                    let name = names
-                        .pop()
-                        .ok_or(AppError::InvalidInput("Empty name".to_string()))?;
-
-                    if self.tasks.remove(name).is_some() {
+                Command::Remove(name) => {
+                    if self.tasks.remove(&name).is_some() {
                         Ok(format!("Removed: {}", name))
                     } else {
                         Err(AppError::NotFound(name.to_string()))
@@ -189,7 +190,14 @@ struct Task {
     created_at: u64,
 }
 
-fn parse_command(input: &str) -> Result<(&str, Vec<&str>), AppError> {
+enum Command {
+    Add(String),
+    Done(Vec<String>),
+    Remove(String),
+    List,
+}
+
+fn parse_command(input: &str) -> Result<Command, AppError> {
     let mut parts = input.split_whitespace();
 
     let command = parts
@@ -203,16 +211,16 @@ fn parse_command(input: &str) -> Result<(&str, Vec<&str>), AppError> {
                     "Too many arguments for list".to_string(),
                 ));
             }
-            Ok((command, vec![]))
+            Ok(Command::List)
         }
         "done" => {
-            let names: Vec<&str> = parts.collect();
+            let names: Vec<String> = parts.map(|n| n.to_string()).collect();
 
             if names.is_empty() {
                 return Err(AppError::InvalidInput("Missing item".to_string()));
             }
 
-            Ok((command, names))
+            Ok(Command::Done(names))
         }
         "add" | "remove" => {
             let name = read_name(&mut parts)?;
@@ -221,7 +229,11 @@ fn parse_command(input: &str) -> Result<(&str, Vec<&str>), AppError> {
                 return Err(AppError::InvalidInput("Too many arguments".to_string()));
             }
 
-            Ok((command, vec![name]))
+            if command == "add" {
+                Ok(Command::Add(name.to_string()))
+            } else {
+                Ok(Command::Remove(name.to_string()))
+            }
         }
         _ => Err(AppError::InvalidInput(
             "Unknown command: ".to_string() + command,
@@ -235,6 +247,6 @@ fn read_name<'a>(parts: &mut SplitWhitespace<'a>) -> Result<&'a str, AppError> {
         .ok_or(AppError::InvalidInput("Missing item".to_string()))
 }
 
-fn get_task_names(app: &App) -> Vec<&str> {
+fn get_task_names<C: Clock>(app: &App<C>) -> Vec<&str> {
     app.tasks.values().map(|t| t.name.as_str()).collect()
 }
